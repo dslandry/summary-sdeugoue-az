@@ -52,6 +52,29 @@ Pydantic 2.x is a breaking change with a completely rewritten core (Rust-based `
 
 ---
 
+## Tradeoffs & Alternatives Considered
+
+**Decision**: Big-bang migration (all models in one CR) vs. Pydantic's compatibility shim (`from pydantic.v1 import...`)  
+**Alternative**: Use the v1 compatibility layer and migrate models incrementally over weeks  
+**Reasoning**: The compatibility shim creates a split codebase where some models use v1 patterns and others use v2 — confusing for contributors and blocks linting/tooling upgrades. One atomic migration ensures consistency  
+**Accepted downside**: Larger blast radius — if any model breaks, the entire CR must be reverted. Required thorough testing of all 20+ endpoints in one pass
+
+---
+
+**Decision**: Accepted Pydantic 2.x's stricter validation defaults vs. setting `model_config = {"strict": False}` globally  
+**Alternative**: Disable strict mode globally to preserve backward-compatible coercion behavior  
+**Reasoning**: Strict validation catches real bugs (e.g., string "123" passed where int expected). Looser validation masks API contract violations that could cause subtle downstream issues  
+**Accepted downside**: Required auditing all API inputs to ensure callers send correct types. Some existing tests needed updating where they relied on implicit coercion
+
+---
+
+**Decision**: Took dependency on `pydantic-core` (Rust binary extension)  
+**Alternative**: Stay on Pydantic 1.x (pure Python, no binary deps)  
+**Reasoning**: 5-17x validation performance improvement matters for Lambda cold starts and high-frequency handlers (PermissionSync at 8,640 invocations/month). The Brazil build system supports Rust extensions  
+**Accepted downside**: More complex build chain; binary must be compiled for Lambda's runtime architecture (x86_64 AL2)
+
+---
+
 ## Interview Talking Points
 
 1. **Dependency management at scale**: Migrating a major dependency in a production system serving 2,790 instances with zero downtime

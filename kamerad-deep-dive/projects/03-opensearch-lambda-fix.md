@@ -45,6 +45,29 @@ Without this sync working, EUSC users could create stacks but couldn't search fo
 
 ---
 
+## Tradeoffs & Alternatives Considered
+
+**Decision**: Fixed endpoint resolution generically (pattern-based) vs. adding EUSC as another hardcoded case  
+**Alternative**: Add `elif partition == "eusc": endpoint = "..."` alongside existing commercial/govcloud/china cases  
+**Reasoning**: Hardcoded cases require a code change for every new partition. Pattern-based resolution derives the endpoint from the region/partition automatically — future-proof for ISO/ISO-B  
+**Accepted downside**: Regex/pattern logic is harder to debug than a simple lookup table. If AWS changes endpoint conventions, the pattern could silently produce wrong URLs
+
+---
+
+**Decision**: Fixed the bug immediately vs. building monitoring/alerting first  
+**Alternative**: Add a CloudWatch alarm for OpenSearch sync failures, then fix the bug  
+**Reasoning**: DDB Streams has a 24-hour retention window — after that, events are permanently lost. Fixing within that window meant zero data loss. Building monitoring first would have consumed the retention window  
+**Accepted downside**: No alerting exists for this failure mode post-fix. If it regresses, we'd discover it the same way (user reports search not working). Added a TODO to create an alarm for OpenSearch sync lag
+
+---
+
+**Decision**: Kept t3.small OpenSearch sizing vs. upgrading during the fix  
+**Alternative**: Resize to a larger instance while already making changes  
+**Reasoning**: The 502 was an endpoint configuration issue, not a capacity issue. Changing two things at once makes it harder to verify the fix worked. Keep changes minimal and atomic  
+**Accepted downside**: If the issue had been capacity-related, would have needed a second deployment
+
+---
+
 ## Interview Talking Points
 
 1. **Operational debugging**: Identified and fixed a production issue in a newly deployed partition with limited tooling

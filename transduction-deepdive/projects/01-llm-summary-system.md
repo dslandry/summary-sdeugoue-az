@@ -60,6 +60,44 @@ Security analysts spent significant time reading through lengthy incident thread
 - **Action:** Designed Celery-based workflow with Bedrock integration, Redis locks for concurrency, persona-based parsing, progressive rollout, and composite alarms for quality monitoring
 - **Result:** Seconds instead of 15 minutes per incident, thousands processed daily, zero-downtime deployment across all tenants
 
+## Technical Tradeoffs & Decisions
+
+### 1. Celery Tasks vs Step Functions for LLM Orchestration
+- **Chose:** Celery tasks on ECS Fargate
+- **Over:** AWS Step Functions (used in V1)
+- **Why:** Step Functions charge per state transition — at thousands of summaries/day, cost was prohibitive. Celery gives full control over retry logic, rate limiting integration, and deduplication. Single Python file per workflow vs separate handler + state machine definition + CDK construct.
+- **Tradeoff:** Lost built-in Step Functions visualization and execution history. Mitigated with CloudWatch metrics and custom execution tracking in DynamoDB.
+
+### 2. Persona-Based Parsing vs Single Summary
+- **Chose:** Multiple persona-specific summary sections (analyst, manager, responder)
+- **Over:** Single monolithic summary
+- **Why:** Different stakeholders need different information density. Analysts need technical details, managers need impact/timeline, responders need immediate actions.
+- **Tradeoff:** More complex prompt engineering, higher token usage (multiple LLM calls per incident). Mitigated with fan-out pattern (`llm_summary` → multiple `llm_summary_persona` tasks in parallel).
+
+### 3. Redis Distributed Locks vs DynamoDB Conditional Writes
+- **Chose:** Redis-based `@lock_task` decorator
+- **Over:** DynamoDB conditional writes for deduplication
+- **Why:** Redis already deployed as Celery broker (4× r5.4xlarge). Sub-millisecond lock acquisition vs DynamoDB's ~5ms. Lock TTL with automatic expiry prevents deadlocks.
+- **Tradeoff:** Redis is not durable — lock state lost on failover. Acceptable because duplicate summaries are annoying but not dangerous (idempotent writes to Sauron).
+
+### 4. Model Fallback Strategy (Claude 3.5 → Claude 4)
+- **Chose:** Automatic fallback to larger context window model when input exceeds limits
+- **Over:** Truncating input to fit smaller model, or failing the task
+- **Why:** Security incidents vary wildly in size. Truncation loses critical context. Failing means no summary at all.
+- **Tradeoff:** Claude 4 is more expensive and slower. Mitigated by only falling back when necessary (majority of incidents fit in Claude 3.5's context window).
+
+### 5. Maxis API Fallback vs Single Bedrock Endpoint
+- **Chose:** Primary Bedrock + Maxis API fallback
+- **Over:** Single Bedrock endpoint with retries
+- **Why:** Bedrock quota exhaustion affected all tenants simultaneously. Maxis provides independent capacity.
+- **Tradeoff:** Two different API interfaces to maintain, slightly different response formats. Mitigated with adapter pattern normalizing responses.
+
+### 6. Progressive Tenant Rollout vs Big-Bang
+- **Chose:** Test tenant → beta → individual prod tenants (one at a time)
+- **Over:** Enable for all tenants simultaneously
+- **Why:** LLM outputs are non-deterministic. Each tenant has different incident patterns. Progressive rollout catches tenant-specific issues before they affect others.
+- **Tradeoff:** Slower time-to-value for later tenants (13 months to full rollout). Acceptable given the risk of bad summaries eroding analyst trust.
+
 ## Collaborators
 - **Team:** AWS Security Operational Research (OpRes EMEA)
 - **Reviewer:** qbs (code review feedback addressed)

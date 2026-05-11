@@ -57,6 +57,29 @@ Improve the Kamerad frontend user experience by:
 
 ---
 
+## Tradeoffs & Alternatives Considered
+
+**Decision**: Filter instance types in the frontend (client-side) vs. backend API validation  
+**Alternative**: Backend rejects invalid instance types with a descriptive error; frontend shows all options  
+**Reasoning**: Frontend filtering gives instant feedback (no API round-trip). Users see only valid options — impossible to select a wrong one. Backend validation would still allow users to fill out the entire form before learning their choice is invalid  
+**Accepted downside**: Frontend config can drift from actual partition availability if not updated. No backend enforcement as defense-in-depth (a determined API caller could still submit invalid types). Mitigated by CloudFormation ultimately rejecting invalid types
+
+---
+
+**Decision**: Data-driven restrictions (static config object per partition) vs. fetching availability from AWS APIs at runtime  
+**Alternative**: Call EC2 DescribeInstanceTypeOfferings at page load to get real-time availability  
+**Reasoning**: API call adds latency to page load, requires additional IAM permissions, and the available instance types in a partition change extremely rarely (quarterly at most). Static config is simpler and faster  
+**Accepted downside**: Manual update needed when new instance types become available in EUSC. Acceptable because partition instance type additions are announced and infrequent
+
+---
+
+**Decision**: Hide unavailable instance types entirely vs. showing them disabled with an explanation  
+**Alternative**: Show all types but grey out unavailable ones with tooltip "Not available in EUSC"  
+**Reasoning**: Showing disabled options clutters the UI and creates confusion ("why can't I use this?"). Hiding keeps the form clean and focused on actionable choices  
+**Accepted downside**: Users don't learn what's unavailable — they might not realize EUSC has restrictions at all. Mitigated by adding a partition info banner explaining the environment's constraints
+
+---
+
 ## Interview Talking Points
 
 1. **User empathy**: Identified pain points from user errors and proactively fixed them at the UI layer

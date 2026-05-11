@@ -67,3 +67,43 @@ Transduction's 95+ workflows make heavy API calls to Amazon Bedrock (LLM inferen
 ## Collaborators
 - **Team:** AWS Security Operational Research (OpRes EMEA)
 - **Infrastructure:** CDK changes for `TenantQuotaStack` deployed via CI/CD pipeline
+
+---
+
+## Technical Tradeoffs & Decisions
+
+### 1. Redis + Lua Scripts vs Token Bucket in Application Memory
+- **Chose:** Redis with Lua scripts for atomic rate limit operations
+- **Over:** In-memory token bucket per worker process
+- **Why:** ECS Fargate workers are stateless and scale horizontally (up to 73 tasks for corpsec). In-memory state doesn't survive task restarts and can't coordinate across workers. Redis provides a single source of truth visible to all workers.
+- **Tradeoff:** Network round-trip to Redis on every rate-limited call (~1ms). Acceptable given API calls being rate-limited are 50-500ms themselves.
+
+### 2. Task Rescheduling vs Blocking Sleep
+- **Chose:** Re-enqueue task to SQS when rate limit hit (Celery `self.retry()`)
+- **Over:** `time.sleep()` until quota refreshes
+- **Why:** Sleeping blocks the worker — with 73 tasks per service, a sleeping task wastes an entire Fargate vCPU slot. Rescheduling frees the worker to process other tasks immediately.
+- **Tradeoff:** Rescheduled tasks go to the back of the queue (increased latency for that specific task). Mitigated by SQS Fair Queues ensuring the rescheduled task gets fair priority.
+
+### 3. Round-Robin Across Accounts vs Load-Based Routing
+- **Chose:** Deterministic round-robin across service quota accounts
+- **Over:** Dynamic load-based routing (route to least-utilized account)
+- **Why:** Predictable distribution is easier to reason about and debug. Load-based routing requires real-time quota monitoring (additional API calls) and introduces race conditions when multiple workers check simultaneously.
+- **Tradeoff:** Suboptimal utilization when accounts have different quota limits. Mitigated by requesting identical quotas across all accounts.
+
+### 4. Sticky Sessions vs Pure Round-Robin
+- **Chose:** Sticky sessions (same workflow type routes to same account)
+- **Over:** Pure random/round-robin distribution
+- **Why:** Cache locality — Bedrock model loading is faster when the same model is repeatedly called on the same account. Also simplifies debugging ("which account is workflow X using?").
+- **Tradeoff:** Uneven distribution if one workflow type has much higher volume. Mitigated by automatic fallback when sticky account's quota is exhausted.
+
+### 5. Separate TenantQuotaStack vs Inline in TenantServiceStack
+- **Chose:** Dedicated CDK TenantQuotaStack
+- **Over:** Adding quota accounts to existing TenantServiceStack
+- **Why:** Quota accounts are shared across tenants (not per-tenant). Separate stack allows independent deployment and doesn't trigger tenant stack updates.
+- **Tradeoff:** Additional stack to manage in the pipeline. Acceptable given it changes rarely (only when adding new quota accounts).
+
+### 6. Disabling Rate Limiting for Specific Clients
+- **Chose:** Selectively disable rate limiting for Polymer client
+- **Over:** Universal rate limiting for all API clients
+- **Why:** Polymer's own rate limiting was more restrictive than ours, causing double-throttling. Our rate limiter was adding latency without benefit.
+- **Tradeoff:** Risk of overwhelming Polymer if their limits change. Mitigated by reducing max retries on throttling exceptions as a safety net.

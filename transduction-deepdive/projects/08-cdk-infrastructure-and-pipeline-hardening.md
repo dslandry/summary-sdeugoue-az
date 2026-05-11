@@ -48,3 +48,37 @@ With 25 tenants, 73 ECS services, and 530+ SQS queues in production, deployment 
 
 ## Collaborators
 - Team: AWS Security Operational Research (OpRes EMEA)
+
+---
+
+## Technical Tradeoffs & Decisions
+
+### 1. Approval Steps vs Alarm Blockers
+- **Chose:** Pipeline approval steps (human override with justification)
+- **Over:** Automatic alarm blockers (hard block when alarms fire)
+- **Why:** Alarm blockers are binary — they block ALL deployments when ANY alarm fires, including the deployment that would fix the alarm. Approval steps allow engineers to deploy fixes with documented justification.
+- **Tradeoff:** Human in the loop adds latency to deployments (~minutes for approval). Risk of rubber-stamping approvals. Mitigated by requiring written justification that's auditable.
+
+### 2. Reducing ECS Max Capacity (65 → 30)
+- **Chose:** Hard cap at 30 tasks per service
+- **Over:** Keeping 65 (original) or removing the cap entirely
+- **Why:** Analyzed actual peak usage — no service ever exceeded 25 tasks. The 65 cap was set speculatively during initial deployment. Runaway autoscaling events were causing unexpected cost spikes.
+- **Tradeoff:** If a genuine traffic spike exceeds 30 tasks, processing will queue up. Mitigated by SQS buffering (tasks wait in queue, not lost) and monitoring to alert if queue depth grows.
+
+### 3. Managed Policies vs Inline Policies
+- **Chose:** Split OnCall role into multiple managed policies
+- **Over:** Single inline policy (hitting 10KB limit)
+- **Why:** CloudFormation inline policies have a hard 10KB limit. As we added more permissions for new workflows, we hit the limit and deployments failed.
+- **Tradeoff:** Multiple managed policies are harder to reason about ("which policy grants this permission?"). Mitigated by naming policies descriptively (e.g., `OnCallBedrockPolicy`, `OnCallSauronPolicy`).
+
+### 4. EventBridge Rule Name Suffixes vs Logical ID Changes
+- **Chose:** Add suffix to EventBridge rule names during stack migration
+- **Over:** Changing CDK logical IDs (which triggers resource replacement)
+- **Why:** Changing logical IDs causes CloudFormation to delete the old rule and create a new one. During the gap, events are lost. Suffixes allow the new rule to be created before the old one is deleted.
+- **Tradeoff:** Permanent suffix in rule names (cosmetic ugliness). Acceptable vs event loss during migration.
+
+### 5. Revert Lambda-to-Docker Conversion
+- **Chose:** Reverted the conversion of all Lambda functions to Docker container images
+- **Over:** Continuing with the Docker migration
+- **Why:** Docker Lambda cold starts were 5-10x slower than zip-based Lambdas. For event-driven ingestion Lambdas that fire frequently, this degraded P99 latency significantly.
+- **Tradeoff:** Zip-based Lambdas have 250MB deployment package limit (Docker has 10GB). Acceptable because ingestion Lambdas are lightweight. Kept Docker for heavy workflows (scan-queue, replay) that benefit from larger packages.

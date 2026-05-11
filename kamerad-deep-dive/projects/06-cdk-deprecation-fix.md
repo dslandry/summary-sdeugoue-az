@@ -49,6 +49,29 @@ The migration required careful handling because:
 
 ---
 
+## Tradeoffs & Alternatives Considered
+
+**Decision**: Replace certificates in-place (same logical resource) vs. blue/green certificate rotation  
+**Alternative**: Create new certificates alongside old ones, switch CloudFront to new certs, then delete old ones  
+**Reasoning**: Blue/green adds significant complexity (two certs active simultaneously, coordinated switchover, cleanup). In-place replacement works because ACM validates the new certificate via DNS before the old one expires — no gap in HTTPS coverage  
+**Accepted downside**: Brief period during deployment where the certificate is in "pending validation" state. CloudFront continues serving with the existing cert until the new one validates (typically <5 minutes with Route53)
+
+---
+
+**Decision**: Migrated all stacks in one CR vs. one stack at a time  
+**Alternative**: Separate CRs per stack (Frontend cert, Infrastructure cert, GovCloud cert)  
+**Reasoning**: All stacks use the same deprecated construct with the same pattern. Splitting into 3 CRs means 3 pipeline runs (6+ hours total) for what is mechanically the same change. One CR keeps the migration atomic and reviewable as a unit  
+**Accepted downside**: If one stack's cert fails to validate, the entire CR blocks. Mitigated by testing in beta first where all three stacks deploy
+
+---
+
+**Decision**: Migrated proactively (before CDK forced removal) vs. waiting until the deprecation became a build error  
+**Alternative**: Wait until CDK removes the construct, then fix under time pressure  
+**Reasoning**: Proactive migration allows choosing the timing (low-traffic period, full team available for review). Reactive migration happens under pressure with less testing time  
+**Accepted downside**: Doing work that isn't immediately necessary — opportunity cost of other features/fixes. Justified because certificate issues in production cause immediate customer-visible HTTPS failures
+
+---
+
 ## Interview Talking Points
 
 1. **Proactive tech debt reduction**: Addressed deprecation before it became a forced migration under time pressure

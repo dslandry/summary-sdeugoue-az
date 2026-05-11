@@ -50,3 +50,37 @@ Security teams were spending significant time manually reviewing and closing low
 ## Collaborators
 - Team: AWS Security Operational Research (OpRes EMEA)
 - Stakeholders: SMGS Escalations team (first production consumer)
+
+---
+
+## Technical Tradeoffs & Decisions
+
+### 1. Event-Driven (Immediate) vs Scheduled (Batch) Closure
+- **Chose:** Trigger on `ticket_status_updated` event for immediate evaluation
+- **Over:** Scheduled batch job scanning all open Sev3 tickets periodically
+- **Why:** Immediate closure reduces mean-time-to-close from hours (batch interval) to seconds. Analysts see closures in real-time.
+- **Tradeoff:** Higher invocation volume (fires on every status update, most are no-ops). Mitigated by fast early-exit checks before expensive operations.
+
+### 2. Configurable Criteria Per Tenant vs Global Rules
+- **Chose:** Per-tenant closure criteria configuration
+- **Over:** Single global set of autoclose rules
+- **Why:** Different security teams have different risk tolerances. What's safe to auto-close for one team may require human review for another.
+- **Tradeoff:** More complex configuration management. Each tenant onboarding requires defining their criteria. Mitigated by sensible defaults that teams can override.
+
+### 3. Slack Notification on Closure vs Silent Closure
+- **Chose:** Post Slack notification when auto-closing
+- **Over:** Silent closure (just close the ticket)
+- **Why:** Transparency builds trust. Analysts need to know the system is acting on their behalf and can override if the closure was wrong.
+- **Tradeoff:** Notification fatigue if too many closures. Mitigated by batching notifications and only notifying the assigned analyst.
+
+### 4. Metrics Before Broad Rollout
+- **Chose:** Add CloudWatch metrics (closures, skips, errors) before enabling on additional tenants
+- **Over:** Roll out first, add observability later
+- **Why:** Without metrics, can't validate the workflow is working correctly or measure impact. Needed data to justify broader rollout to stakeholders.
+- **Tradeoff:** Delayed rollout to additional tenants by ~3 months while metrics infrastructure was built and validated.
+
+### 5. Secrets Manager for Slack Webhooks vs Environment Variables
+- **Chose:** Slack webhooks stored in Secrets Manager (per-tenant)
+- **Over:** Environment variables on ECS task definition
+- **Why:** Webhooks are sensitive (anyone with the URL can post to the channel). Secrets Manager provides encryption, rotation, and audit logging.
+- **Tradeoff:** Additional latency (~50ms) for Secrets Manager API call on each notification. Mitigated by caching the secret value in Redis with TTL.

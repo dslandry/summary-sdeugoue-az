@@ -34,3 +34,37 @@ With 25 tenants and 95+ workflows sharing ECS Fargate workers, high-volume workf
 ## Collaborators
 - Team: AWS Security Operational Research (OpRes EMEA)
 - This project built on the distributed systems patterns established in the rate limiting project
+
+---
+
+## Technical Tradeoffs & Decisions
+
+### 1. Standard Queues with MessageGroupId vs FIFO Queues
+- **Chose:** Standard SQS queues with `ReceiveMessageWaitTimeSeconds` and MessageGroupId-based fair delivery
+- **Over:** SQS FIFO queues (which natively support message groups)
+- **Why:** FIFO queues have a hard 3,000 messages/second throughput limit per queue. With 25 tenants and 95+ workflows generating thousands of tasks/minute during bursts, FIFO would be a bottleneck. Standard queues have virtually unlimited throughput.
+- **Tradeoff:** Standard queues don't guarantee ordering within a message group. Acceptable because workflow tasks are idempotent and order-independent.
+
+### 2. Monkey-Patching SQS Put vs Subclassing
+- **Chose:** Monkey-patch the SQS put method via a mixin in the MRO chain
+- **Over:** Subclassing the Celery SQS transport or modifying each workflow's send logic
+- **Why:** Transparent injection — zero changes needed in any of the 95+ workflow files. The mixin intercepts at the transport layer, adding MessageGroupId before the message hits SQS.
+- **Tradeoff:** Monkey-patching is fragile — Celery library updates could break it. Mitigated by pinning Celery version and adding integration tests that verify the patch works.
+
+### 3. workflow_name as MessageGroupId vs tenant_id
+- **Chose:** `forced_workflow_name or self.name` as the MessageGroupId
+- **Over:** Using `tenant_id` as the group (fair across tenants) or `tenant_id:workflow_name` (fair across both)
+- **Why:** The noisy-neighbor problem was workflow-level, not tenant-level. One high-volume workflow (e.g., `process_sauron_related_items`) was starving low-volume workflows regardless of tenant. Grouping by workflow ensures each workflow type gets equal delivery priority.
+- **Tradeoff:** A single tenant with many workflows still gets more total throughput than a tenant with few workflows. Acceptable because all tenants have roughly the same workflow set enabled.
+
+### 4. MessageGroupId Truncation vs Hashing
+- **Chose:** Truncate long workflow names to 128 characters (SQS limit)
+- **Over:** Hash the workflow name to a fixed-length string
+- **Why:** Truncation preserves readability in SQS console and CloudWatch metrics. All current workflow names are under 128 chars, so truncation is a safety net, not a regular operation.
+- **Tradeoff:** If two workflows share the same 128-char prefix (extremely unlikely given naming conventions), they'd share a message group. Acceptable risk.
+
+### 5. Mixin MRO Ordering (SqsFairQueueMixin before SqsDelayMixin)
+- **Chose:** Insert SqsFairQueueMixin before SqsDelayMixin in the Method Resolution Order
+- **Over:** After SqsDelayMixin or at the end of the chain
+- **Why:** MessageGroupId must be set before the delay mixin potentially modifies the message. MRO ordering ensures the fair queue logic runs first in the send pipeline.
+- **Tradeoff:** Tight coupling to MRO order — reordering mixins could break fair queuing silently. Mitigated by explicit test asserting mixin order.

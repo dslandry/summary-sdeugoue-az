@@ -83,6 +83,43 @@ The EUSC partition has significant service availability gaps compared to commerc
 
 ---
 
+## Tradeoffs & Alternatives Considered
+
+**Decision**: Used CN partition as a test bed before deploying to actual EUSC  
+**Alternative**: Deploy directly to EUSC beta (faster iteration)  
+**Reasoning**: EUSC is a sovereign partition with stricter compliance requirements — a broken deployment there has higher political/compliance risk than in CN where we already operate  
+**Accepted downside**: Slower iteration cycle (2 extra weeks) and maintaining temporary CN test accounts that were later removed
+
+---
+
+**Decision**: Maintained single codebase with partition conditionals vs. forking per partition  
+**Alternative**: Separate branch/package per partition (simpler per-partition logic)  
+**Reasoning**: Forking would create N copies of every bug fix and feature — unmaintainable with a small team (2-3 engineers). Conditionals add complexity but keep maintenance linear  
+**Accepted downside**: Code complexity — partition-aware `if/else` blocks throughout CDK, Lambda, and Frontend. Risk of accidentally breaking one partition when modifying another
+
+---
+
+**Decision**: Deployed EUSC prod with reduced bake time and no alarm approval gates  
+**Alternative**: Full bake time (10 min) + alarm gates like commercial prod  
+**Reasoning**: Zero traffic in EUSC at launch — alarms would never fire, bake time would just slow iteration. No users to impact if something breaks  
+**Accepted downside**: Less safety signal during initial deployments. Committed to adding full gates once EUSC has real traffic
+
+---
+
+**Decision**: t3.small OpenSearch instance for EUSC (vs. r6g.large in commercial prod)  
+**Alternative**: Match commercial prod sizing from day one  
+**Reasoning**: EUSC has near-zero traffic initially. r6g.large costs ~$150/month vs. ~$25 for t3.small. Can resize without downtime when traffic grows  
+**Accepted downside**: Manual resize needed later; potential brief performance degradation during resize if traffic spikes unexpectedly
+
+---
+
+**Decision**: Sequential pipeline deployment (beta→prod→cn→gov→eusc) vs. parallel partition deploys  
+**Alternative**: Deploy all partitions in parallel (faster total deploy time)  
+**Reasoning**: Sequential allows catching issues in less-critical environments first. A bug in EUSC-specific code won't reach EUSC prod if it fails in beta  
+**Accepted downside**: Total deployment time is ~2 hours vs. ~30 minutes. A fix for a EUSC-only bug still has to pass through all prior stages
+
+---
+
 ## Technologies Used
 - AWS CDK (TypeScript) — pipeline, infrastructure, instance stacks
 - Python (FastAPI) — backend API, Lambda handlers

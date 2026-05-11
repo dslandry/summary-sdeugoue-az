@@ -59,3 +59,37 @@ This manual extraction was slow, inconsistent, and didn't scale across 25 teams.
 ## Collaborators
 - Team: AWS Security Operational Research (OpRes EMEA)
 - SauronLlmAttributesConfiguration: Shared config package used by multiple teams
+
+---
+
+## Technical Tradeoffs & Decisions
+
+### 1. Typed Validation Before Sauron Write vs Write-Then-Validate
+- **Chose:** Validate LLM output matches expected type BEFORE writing to Sauron
+- **Over:** Write to Sauron and let Sauron's own validation reject bad data
+- **Why:** Sauron's validation errors are opaque and hard to debug. Pre-validation gives clear error messages and prevents partial writes (some attributes written, others rejected).
+- **Tradeoff:** Additional validation logic to maintain per attribute type (bool, string, list, date, timestamp, int, url, choices). Must keep in sync with Sauron's actual type system.
+
+### 2. Round-Robin Bedrock for Q&A vs Dedicated Account
+- **Chose:** Share the round-robin Bedrock scheduling with all LLM workflows
+- **Over:** Dedicated Bedrock account for Q&A (guaranteed capacity)
+- **Why:** Q&A is high-volume but not latency-critical (analysts can wait seconds). Sharing accounts maximizes overall throughput across all LLM workflows.
+- **Tradeoff:** Q&A competes with LLM summary for Bedrock capacity during bursts. Mitigated by fair queues ensuring Q&A tasks aren't starved.
+
+### 3. Employee Filter on Comment Triggers vs Bot Detection
+- **Chose:** Filter by `user_type == employee` before triggering LLM on comments
+- **Over:** Detecting bot comments by username pattern or content analysis
+- **Why:** Simple, deterministic check. Bot detection via patterns is fragile (new bots, renamed bots). Employee filter is authoritative (Sauron knows who's a bot vs human).
+- **Tradeoff:** Misses legitimate bot comments that should trigger analysis (e.g., automated enrichment bots adding useful context). Acceptable because bot comments are typically structured data, not natural language needing LLM analysis.
+
+### 4. Revert-and-Reapply for Q&A Migration vs Hotfix
+- **Chose:** Full revert of Q&A migration, fix the root cause, then reapply
+- **Over:** Patching the N/A override bug in-place
+- **Why:** The migration gap was subtle (new infra processing old messages). A hotfix might miss edge cases. Clean revert + proper fix with the filter (`only custom thread messages created on new infra`) was more reliable.
+- **Tradeoff:** Q&A workflow disabled for ~1 week during fix development. Acceptable for a non-critical workflow.
+
+### 5. Partition-Restricted IAM Roles vs Global Roles
+- **Chose:** Restrict QAndADDBReadOnlyRole to AWS partition only
+- **Over:** Global IAM role accessible from any partition
+- **Why:** Security principle of least privilege. Q&A DynamoDB tables in commercial partition should not be accessible from China or EU sovereign partitions.
+- **Tradeoff:** If Q&A needs cross-partition access in the future, a new role must be created. Acceptable — cross-partition access should always be an explicit, deliberate decision.

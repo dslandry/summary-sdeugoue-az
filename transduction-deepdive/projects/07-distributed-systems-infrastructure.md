@@ -59,3 +59,43 @@ As Transduction scaled to 25 tenants with 73 ECS services processing thousands o
 
 ## Collaborators
 - Team: AWS Security Operational Research (OpRes EMEA)
+
+---
+
+## Technical Tradeoffs & Decisions
+
+### 1. Redis for All Coordination vs Purpose-Built Systems
+- **Chose:** Redis for locks, deduplication, caching, and rate limiting
+- **Over:** DynamoDB for locks, ElastiCache Serverless for caching, SQS deduplication IDs
+- **Why:** Redis already deployed as Celery broker (4× r5.4xlarge). Sub-millisecond latency. Lua scripts enable atomic multi-step operations. Single system to monitor and operate.
+- **Tradeoff:** Redis is not durable — data lost on failover. Acceptable for coordination primitives (locks, dedup, cache) where loss means at-most temporary duplicate processing, not data loss.
+
+### 2. Decorator Pattern (@lock_task) vs Explicit Lock Calls
+- **Chose:** `@lock_task` decorator on workflow functions
+- **Over:** Explicit `acquire_lock()` / `release_lock()` calls inside each workflow
+- **Why:** Separation of concerns — workflow authors focus on business logic, not distributed systems. Decorator handles acquisition, TTL, release, and error cases uniformly.
+- **Tradeoff:** Less flexibility — can't lock on a subset of the workflow or use different lock keys mid-execution. Mitigated by supporting both blocking and non-blocking modes via decorator parameters.
+
+### 3. Blocking vs Non-Blocking Lock Modes
+- **Chose:** Support both modes via decorator parameter
+- **Over:** Only non-blocking (skip if locked) or only blocking (wait for lock)
+- **Why:** Different workflows need different semantics. LLM summary needs blocking (wait for previous summary to finish). Enrichment workflows need non-blocking (skip if already being enriched).
+- **Tradeoff:** More complex lock manager implementation. Two code paths to test and maintain.
+
+### 4. Mixin Architecture for Boto3 Clients vs Single Base Class
+- **Chose:** Composable mixins (BedrockMixin, SauronMixin, etc.) with hook registration
+- **Over:** Single monolithic BaseTask with all clients
+- **Why:** Not all workflows need all clients. Mixins allow workflows to compose only what they need. Hook system enables per-client monitoring without modifying client code.
+- **Tradeoff:** MRO complexity — Python's multiple inheritance can produce surprising method resolution. Mitigated by explicit MRO tests and documentation.
+
+### 5. Deduplication at Workflow Decorator vs Celery Task ID
+- **Chose:** Custom deduplication in `@workflow` decorator with configurable windows
+- **Over:** Celery's built-in task ID deduplication
+- **Why:** Celery's dedup is per-task-ID (exact match). We need semantic dedup (same incident + same workflow = duplicate, regardless of task ID). Configurable windows allow different workflows to have different dedup tolerances.
+- **Tradeoff:** Additional Redis lookups on every task execution (~1ms overhead). Acceptable given workflow execution takes seconds to minutes.
+
+### 6. Removing STS Client Caching
+- **Chose:** Remove caching on STS client (AssumeRole)
+- **Over:** Keep caching for performance
+- **Why:** STS credentials have a TTL. Caching the client meant reusing expired credentials, causing `ExpiredTokenException` in long-running workers. The bug was intermittent and hard to reproduce.
+- **Tradeoff:** Every cross-account call now makes a fresh AssumeRole request (~100ms). Mitigated by caching the credentials (not the client) with TTL-aware expiry.

@@ -74,3 +74,37 @@ The consistent approach across all incidents:
 ## Collaborators
 - Team: AWS Security Operational Research (OpRes EMEA)
 - On-call rotation shared with team members
+
+---
+
+## Technical Tradeoffs & Decisions
+
+### 1. Systemic Fix vs Point Fix
+- **Chose:** Every SEV-2 gets a systemic improvement (new system/pattern), not just a bug fix
+- **Over:** Quick patch to restore service and move on
+- **Why:** Point fixes address symptoms. The same root cause will manifest differently next time. Systemic fixes (rate limiting system, pipeline gates, fair queues) prevent entire classes of failures.
+- **Tradeoff:** Longer time-to-close on the incident ticket (days/weeks for systemic fix vs hours for point fix). Mitigated by implementing immediate mitigation first, then systemic fix as follow-up.
+
+### 2. Immediate Mitigation + Proper Fix (Two-Phase Response)
+- **Chose:** Phase 1: restore service immediately (even with workaround). Phase 2: proper fix with tests.
+- **Over:** Single-phase: implement proper fix under pressure
+- **Why:** Production is down. Users are affected. Speed of mitigation matters more than elegance. But shipping a workaround as the permanent fix creates tech debt.
+- **Tradeoff:** Workaround code exists temporarily in production (e.g., "disable rate limit" as mitigation for quota exhaustion). Must be disciplined about Phase 2 follow-through.
+
+### 3. Composite Alarms at SEV2.5 vs SEV2
+- **Chose:** SEV2.5 severity for LLM quality degradation alarms
+- **Over:** Full SEV2 (pages on-call immediately) or SEV3 (ticket only)
+- **Why:** Empty LLM summaries are bad (users see useless output) but not security-critical (no events are lost). SEV2.5 creates a high-priority ticket without paging at 3am.
+- **Tradeoff:** Slower response time than SEV2 page. Acceptable because the failure mode is quality degradation, not data loss.
+
+### 4. Credential Refresh Pattern vs Short-Lived Workers
+- **Chose:** Refresh STS credentials before each API call in long-running tasks
+- **Over:** Killing and restarting workers frequently to get fresh credentials
+- **Why:** Worker restart is expensive (ECS task startup ~30s, Celery worker registration ~10s). Long-running tasks (LLM summary can take 2+ minutes) need credentials that outlast the task.
+- **Tradeoff:** Additional STS API call overhead per task. Mitigated by caching credentials with TTL-aware expiry (refresh only when within 5 minutes of expiry).
+
+### 5. Revert-Fix-Reapply vs Hotfix Forward
+- **Chose:** Revert broken change, fix properly, then reapply (Q&A migration)
+- **Over:** Hotfix on top of broken deployment
+- **Why:** Revert immediately restores known-good state. Fixing forward under pressure leads to cascading bugs. Clean revert gives time to understand the root cause properly.
+- **Tradeoff:** Temporary feature regression (Q&A workflow disabled during revert period). Acceptable for a non-critical workflow vs risking further production issues.

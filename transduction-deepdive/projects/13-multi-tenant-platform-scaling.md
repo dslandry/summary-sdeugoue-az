@@ -61,3 +61,43 @@ At 25 tenants, this means managing 530+ SQS queues, 103 DynamoDB tables, 230 Lam
 - Team: AWS Security Operational Research (OpRes EMEA)
 - Brass onboarding: automated provisioning system
 - 25 security teams as consumers
+
+---
+
+## Technical Tradeoffs & Decisions
+
+### 1. Shared Compute, Isolated Data vs Full Isolation
+- **Chose:** Shared ECS cluster (1 cluster, 73 services) with isolated DynamoDB/SQS/S3 per tenant
+- **Over:** Fully isolated infrastructure per tenant (separate ECS clusters, separate accounts for everything)
+- **Why:** Full isolation would mean 25× the infrastructure cost and operational burden. Compute is stateless and safe to share. Data stores are where isolation matters (preventing cross-tenant data access).
+- **Tradeoff:** Noisy neighbor at compute level (one tenant's burst can affect others' worker availability). Mitigated by per-tenant ECS services with independent autoscaling + SQS fair queues.
+
+### 2. Nested CDK Stacks per Tenant vs Flat Stack
+- **Chose:** Nested stacks (TenantInfrastructureStack, TenantServiceStack, TenantWorkflowStack, etc.)
+- **Over:** Single flat stack with all tenant resources
+- **Why:** CloudFormation has a 500-resource limit per stack. With 25 tenants × 50+ resources each, a flat stack would exceed limits. Nested stacks also isolate blast radius (failed tenant stack update doesn't block other tenants).
+- **Tradeoff:** Nested stacks are harder to debug (CloudFormation error messages reference nested stack IDs, not resource names). Cross-stack references are fragile during migrations.
+
+### 3. Configuration-Driven Onboarding vs Code-Per-Tenant
+- **Chose:** New tenant = new config entry in `tenants.ts` + CDK deploy
+- **Over:** Custom code/stack per tenant
+- **Why:** Standardization — all tenants get identical infrastructure. Reduces onboarding from weeks (custom development) to days (config + deploy). Brass onboarding Step Function automates the process.
+- **Tradeoff:** Less flexibility for tenants with unique requirements. Mitigated by per-tenant workflow enablement (tenants can opt in/out of specific workflows via config).
+
+### 4. Per-Tenant VPC (/24) vs Shared VPC with Security Groups
+- **Chose:** Dedicated /24 VPC per tenant with Cloud Map namespace
+- **Over:** Shared VPC with security group isolation
+- **Why:** Network-level isolation is the strongest boundary. Even if a security group is misconfigured, cross-tenant traffic is impossible across VPCs. Cloud Map provides private DNS per tenant.
+- **Tradeoff:** 25 VPCs consume IP space and add VPC peering/transit gateway complexity. /24 gives only 256 IPs per tenant (sufficient for current scale but limits future growth).
+
+### 5. Per-Tenant KMS Keys vs Shared Encryption
+- **Chose:** Dedicated KMS key per tenant per queue type (328 keys total)
+- **Over:** Shared KMS key across all tenants
+- **Why:** Key-level isolation means revoking one tenant's access doesn't affect others. Audit trail per key shows exactly which tenant's data was accessed. Compliance requirement for some tenants.
+- **Tradeoff:** 328 KMS keys × $1/month = $328/month in key costs. Key management complexity. Acceptable for security posture of a security platform.
+
+### 6. Progressive Feature Rollout vs Global Feature Flags
+- **Chose:** Per-tenant workflow enablement in CDK config (deploy to enable)
+- **Over:** Runtime feature flags (AppConfig/LaunchDarkly) for instant enable/disable
+- **Why:** CDK-based enablement means the infrastructure (DLQs, alarms, permissions) is provisioned alongside the feature. Runtime flags can enable a workflow before its infrastructure exists.
+- **Tradeoff:** Enabling a workflow for a new tenant requires a pipeline deployment (~30 min). Can't instantly disable a misbehaving workflow without deployment. Mitigated by manual-andon-cord DynamoDB table for emergency stops.

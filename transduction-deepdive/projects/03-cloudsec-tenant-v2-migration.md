@@ -56,3 +56,37 @@ The migration had to be zero-downtime because CloudSec handles the highest volum
 ## Collaborators
 - Team: AWS Security Operational Research (OpRes EMEA)
 - Stakeholders: CloudSec team (largest consumer)
+
+---
+
+## Technical Tradeoffs & Decisions
+
+### 1. Shadow Mode Validation vs Direct Cutover
+- **Chose:** Run V2 in "write-only metrics, no mutations" mode alongside V1
+- **Over:** Direct cutover with rollback plan
+- **Why:** CloudSec is the largest tenant (38 ECS tasks, highest event volume). Any bug in V2 would mean missed security events. Shadow mode proves correctness without risk.
+- **Tradeoff:** Doubled infrastructure cost during validation period (both V1 and V2 processing same events). 2-month validation period before cutover. Acceptable given the blast radius of failure.
+
+### 2. Per-Workflow Enablement vs All-at-Once
+- **Chose:** Enable one workflow at a time on CloudSec
+- **Over:** Enable all V2 workflows simultaneously
+- **Why:** Each workflow has different failure modes and dependencies. Isolating rollout per workflow means a bug in one workflow doesn't block others.
+- **Tradeoff:** 5-month migration timeline instead of potential 1-month. Each workflow required its own CDK change, CR, and deployment cycle.
+
+### 3. Cross-Account Role Assumption vs Shared Account
+- **Chose:** CloudSec resources in separate AWS account with cross-account IAM roles
+- **Over:** All tenants in the same service account
+- **Why:** Security isolation — CloudSec handles the most sensitive incidents. Blast radius containment if service account is compromised.
+- **Tradeoff:** Added complexity: STS AssumeRole calls, trust policy management, credential refresh handling. Led to the ExpiredToken bug (fixed later).
+
+### 4. Disable FedRAMP on V2 vs Migrate It
+- **Chose:** Explicitly disable FedRAMP workflow on V2 for CloudSec
+- **Over:** Migrating FedRAMP workflow to V2
+- **Why:** FedRAMP workflow had V1-specific dependencies that would require significant refactoring. CloudSec didn't need it immediately.
+- **Tradeoff:** Feature gap — CloudSec temporarily lost FedRAMP automation. Acceptable because it was low-volume and could be handled manually until V2 migration completed.
+
+### 5. Zero-Downtime Parallel Operation vs Maintenance Window
+- **Chose:** V1 and V2 running simultaneously, V1 handling mutations until V2 validated
+- **Over:** Scheduled maintenance window to switch over
+- **Why:** Security incidents don't pause for maintenance windows. Any gap in processing means potential security events are missed.
+- **Tradeoff:** Complex coordination — had to ensure no duplicate processing (both V1 and V2 acting on same event). Solved with deduplication at the workflow level.

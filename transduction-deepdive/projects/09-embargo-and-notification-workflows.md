@@ -36,3 +36,31 @@ Security embargoes (e.g., CVE embargoes, coordinated disclosure deadlines) requi
 
 ## Collaborators
 - Team: AWS Security Operational Research (OpRes EMEA)
+
+---
+
+## Technical Tradeoffs & Decisions
+
+### 1. Celery Tasks vs Direct Sauron API Calls
+- **Chose:** Route all Sauron interactions through Celery tasks (sauron_search_task)
+- **Over:** Direct Sauron client calls from within workflow functions
+- **Why:** Direct calls bypassed the rate limiting infrastructure. During embargo searches (which scan many tickets), direct calls caused Sauron API throttling affecting all tenants.
+- **Tradeoff:** Additional task dispatch overhead (~100ms per call). Slightly more complex code (async task dispatch vs synchronous function call). Acceptable for rate limiting protection.
+
+### 2. Event-Driven + Scheduled Hybrid
+- **Chose:** Both event-triggered (embargo_date_notification) and scheduled (embargo_early_alert, embargo_notify_lifts)
+- **Over:** Purely event-driven or purely scheduled
+- **Why:** Event-driven catches embargo changes in real-time. But embargoes can approach their deadline without any event (no one updates the ticket). Scheduled workflows catch these "silent" approaching deadlines.
+- **Tradeoff:** Potential duplicate notifications (event fires AND schedule runs for same embargo). Mitigated by deduplication at the notification level (don't notify if already notified within 24h).
+
+### 3. Per-Team Slack Webhooks vs Shared Channel
+- **Chose:** Dedicated Slack webhook per team (stored in Secrets Manager)
+- **Over:** Single shared embargo notification channel
+- **Why:** Teams have different Slack channels for different purposes. Embargo notifications need to go to the team's security channel, not a shared channel they might not monitor.
+- **Tradeoff:** 25 secrets to manage (one per team). More operational overhead for webhook rotation. Mitigated by Secrets Manager's built-in rotation capabilities.
+
+### 4. Batch Ticket Updates via Celery Group
+- **Chose:** Parallel ticket updates using Celery `group()` pattern
+- **Over:** Sequential ticket updates in a loop
+- **Why:** Embargo lift notifications may need to update 50+ tickets simultaneously. Sequential processing would take minutes; parallel processing completes in seconds.
+- **Tradeoff:** Burst of API calls may trigger rate limiting. Mitigated by the rate limiter infrastructure (tasks reschedule themselves if rate limited).
